@@ -67,7 +67,11 @@ public partial class AREditor : Form
             BTNsavefiletobin.Enabled = _isRegistryDirty && !_isLoadingRegistry;
     }
 
-    private void AREditor_Load(object sender, EventArgs e) => Fonctions.RegisterFileAssociation(".bin", "Asset Registry Editor", "Unreal Engine Asset Registry file");
+    private async void AREditor_Load(object sender, EventArgs e)
+    {
+        Fonctions.RegisterFileAssociation(".bin", "Asset Registry Editor", "Unreal Engine Asset Registry file");
+        await CheckForUpdatesAsync();
+    }
 
     public AREditor(string filePath)
     {
