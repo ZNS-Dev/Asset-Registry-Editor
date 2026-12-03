@@ -1,4 +1,4 @@
-using AssetRegistry;
+﻿using AssetRegistry;
 using Codes;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -20,29 +20,54 @@ public partial class AREditor : Form
     private string FileNameSave;
     private readonly List<AssetListItem> _allAssetItems = new();
     private bool _isRefreshingAssetList;
+    private bool _isLoadingRegistry;
+    private bool _isRegistryDirty;
 
     public AREditor()
     {
         InitializeComponent();
         RTBassetregistryparsedread.MaxLength = int.MaxValue;
         CLBassets.DisplayMember = nameof(AssetListItem.AssetName);
+        BTNsavefiletobin.Enabled = false;
         ReloadProfiles(null, true);
     }
 
     private void OpenARInRTB(string filePath)
     {
-        FileNameSave = filePath;
-        RTBassetregistryparsedread.Text = LoadingRegistryText;
-        Fonctions.ReadAssetRegistryFile(filePath, out var OutJson);
-        RTBassetregistryparsedread.Text = OutJson ?? string.Empty;
+        _isLoadingRegistry = true;
+        try
+        {
+            FileNameSave = filePath;
+            RTBassetregistryparsedread.Text = LoadingRegistryText;
+            Fonctions.ReadAssetRegistryFile(filePath, out var OutJson);
+            RTBassetregistryparsedread.Text = OutJson ?? string.Empty;
+            _isRegistryDirty = false;
+        }
+        finally
+        {
+            _isLoadingRegistry = false;
+            UpdateSaveBinButtonState();
+        }
+
         RefreshAssetList();
     }
 
-    private async void AREditor_Load(object sender, EventArgs e)
+    private void RTBassetregistryparsedread_TextChanged(object sender, EventArgs e)
     {
-        Fonctions.RegisterFileAssociation(".bin", "Asset Registry Editor", "Unreal Engine Asset Registry file");
-        await CheckForUpdatesAsync();
+        if (_isLoadingRegistry)
+            return;
+
+        _isRegistryDirty = true;
+        UpdateSaveBinButtonState();
     }
+
+    private void UpdateSaveBinButtonState()
+    {
+        if (BTNsavefiletobin != null)
+            BTNsavefiletobin.Enabled = _isRegistryDirty && !_isLoadingRegistry;
+    }
+
+    private void AREditor_Load(object sender, EventArgs e) => Fonctions.RegisterFileAssociation(".bin", "Asset Registry Editor", "Unreal Engine Asset Registry file");
 
     public AREditor(string filePath)
     {
@@ -176,7 +201,9 @@ public partial class AREditor : Form
     private void BTNselectarpath3_Click(object sender, EventArgs e)
     {
         Fonctions.SelectBinFile(out var BinFilePath, SelectAssetRegistryDialogTitle);
-        FileNameSave = BinFilePath;
+        if (string.IsNullOrWhiteSpace(BinFilePath))
+            return;
+
         OpenARInRTB(BinFilePath);
     }
 
@@ -188,8 +215,15 @@ public partial class AREditor : Form
 
     private void BTNsavefiletobin_Click(object sender, EventArgs e)
     {
+        if (!_isRegistryDirty)
+            return;
+
         FileNameSave ??= "AssetRegistry.bin";
-        Fonctions.SaveAssetRegistryBin(FileNameSave, RTBassetregistryparsedread.Text);
+        if (Fonctions.SaveAssetRegistryBin(FileNameSave, RTBassetregistryparsedread.Text))
+        {
+            _isRegistryDirty = false;
+            UpdateSaveBinButtonState();
+        }
     }
 
     private void BTNcreateprofile_Click(object sender, EventArgs e)
@@ -206,10 +240,27 @@ public partial class AREditor : Form
         if (string.IsNullOrWhiteSpace(originalAssetRegistryPath))
             return;
 
+        string initialOutputDirectory = Path.GetDirectoryName(originalAssetRegistryPath);
+        using SaveFileDialog customOutputDialog = new()
+        {
+            Title = "Choose where to save AssetRegistry_Custom.bin",
+            InitialDirectory = Directory.Exists(initialOutputDirectory) ? initialOutputDirectory : AppDomain.CurrentDomain.BaseDirectory,
+            FileName = ProfileManager.CustomAssetRegistryFileName,
+            Filter = "Asset Registry binary (*.bin)|*.bin|All files (*.*)|*.*",
+            DefaultExt = "bin",
+            AddExtension = true,
+            CheckPathExists = true,
+            OverwritePrompt = true,
+            RestoreDirectory = true
+        };
+
+        if (customOutputDialog.ShowDialog(this) != DialogResult.OK)
+            return;
+
         ProfileInfo profile;
         try
         {
-            profile = ProfileManager.CreateProfile(profileName, originalAssetRegistryPath);
+            profile = ProfileManager.CreateProfile(profileName, originalAssetRegistryPath, customOutputDialog.FileName);
             TBprofilename.Clear();
             ReloadProfiles(profile.DirectoryPath);
         }
@@ -220,6 +271,54 @@ public partial class AREditor : Form
         }
 
         OpenInjectFolder(profile);
+    }
+
+    private void BTNdeleteprofile_Click(object sender, EventArgs e)
+    {
+        ProfileInfo profile = GetSelectedProfile();
+        if (profile == null)
+            return;
+
+        string outputPath = profile.CustomAssetRegistryPath;
+        bool outputInsideProfile = IsPathInsideDirectory(outputPath, profile.DirectoryPath);
+        string outputNote = outputInsideProfile
+            ? "The configured custom AssetRegistry file is inside this folder and will also be deleted."
+            : "The configured custom AssetRegistry file is outside this folder and will not be deleted:\r\n" + outputPath;
+
+        DialogResult confirmation = MessageBox.Show(
+            "Are you sure you want to permanently delete profile '" + profile.Name + "'?\r\n\r\n" +
+            "The following profile folder and all of its contents will be deleted:\r\n" + profile.DirectoryPath +
+            "\r\n\r\n" + outputNote +
+            "\r\n\r\nThis operation cannot be undone.",
+            "Delete Profile",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2);
+
+        if (confirmation != DialogResult.Yes)
+            return;
+
+        try
+        {
+            ProfileManager.DeleteProfile(profile);
+            ReloadProfiles(null, true);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("Profile deletion failed:\r\n" + ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static bool IsPathInsideDirectory(string filePath, string directoryPath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || string.IsNullOrWhiteSpace(directoryPath))
+            return false;
+
+        string fullFilePath = Path.GetFullPath(filePath);
+        string fullDirectoryPath = Path.GetFullPath(directoryPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        return fullFilePath.StartsWith(fullDirectoryPath, StringComparison.OrdinalIgnoreCase);
     }
 
     private void BTNopeninjectfolder_Click(object sender, EventArgs e) => OpenInjectFolder(GetSelectedProfile());
@@ -248,13 +347,21 @@ public partial class AREditor : Form
         try
         {
             ProfileInjectionResult result = ProfileManager.InjectAll(profile);
-            MessageBox.Show(
-                "Injection completed successfully.\r\n\r\nJSON files injected: " + result.JsonFileCount +
+            string successMessage =
+                "Injection completed successfully.\r\n\r\nJSON files processed: " + result.JsonFileCount +
+                "\r\nAssets added: " + result.InjectedAssetCount +
                 "\r\nTotal assets in custom registry: " + result.AssetCount +
-                "\r\n\r\nCustom AssetRegistry created at:\r\n" + result.OutputPath,
-                Text,
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
+                "\r\nAssetRegistry serialization version: " + result.RegistryVersion;
+
+            if (result.IsLegacy)
+            {
+                successMessage +=
+                    "\r\n\r\nUE4 Legacy injection mode: existing dependency and package sections were preserved. " +
+                    "The individual FAssetData JSON files do not contain dependency links or package metadata for the newly added assets.";
+            }
+
+            successMessage += "\r\n\r\nCustom AssetRegistry created at:\r\n" + result.OutputPath;
+            MessageBox.Show(successMessage, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
@@ -262,7 +369,10 @@ public partial class AREditor : Form
         }
     }
 
-    private void CBprofiles_SelectedIndexChanged(object sender, EventArgs e) => ApplySelectedProfile(true);
+    private void CBprofiles_SelectedIndexChanged(object sender, EventArgs e)
+    {
+        ApplySelectedProfile(true);
+    }
 
     private ProfileInfo GetSelectedProfile()
     {
@@ -320,7 +430,25 @@ public partial class AREditor : Form
         ProfileInfo profile = GetSelectedProfile();
         UpdateProfileButtons();
         if (profile == null)
+        {
+            if (loadAssetRegistry)
+            {
+                FileNameSave = null;
+                _isLoadingRegistry = true;
+                try
+                {
+                    RTBassetregistryparsedread.Clear();
+                    _isRegistryDirty = false;
+                }
+                finally
+                {
+                    _isLoadingRegistry = false;
+                    UpdateSaveBinButtonState();
+                }
+                RefreshAssetList();
+            }
             return;
+        }
 
         try
         {
@@ -357,6 +485,7 @@ public partial class AREditor : Form
         bool hasProfile = GetSelectedProfile() != null;
         BTNopeninjectfolder.Enabled = hasProfile;
         BTNinjectprofile.Enabled = hasProfile;
+        BTNdeleteprofile.Enabled = hasProfile;
     }
 
     private void RefreshAssetList()
@@ -555,7 +684,9 @@ public partial class AREditor : Form
                 return;
 
             JObject root = JObject.Parse(RTBassetregistryparsedread.Text);
-            JArray assets = root["FAssetDatas"] as JArray ?? throw new InvalidDataException("The current JSON does not contain the FAssetDatas array.");
+            if (root["FAssetDatas"] is not JArray assets)
+                throw new InvalidDataException("The current JSON does not contain the FAssetDatas array.");
+
             Directory.CreateDirectory(outputDirectory);
             int exportedCount = 0;
             HashSet<string> usedFileNames = new(StringComparer.OrdinalIgnoreCase);

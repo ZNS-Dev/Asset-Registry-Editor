@@ -228,13 +228,20 @@ namespace AssetRegistry
             if (dto.Version != 0 && dto.Version != Version)
                 throw new InvalidDataException("The JSON targets AssetRegistry version " + dto.Version + " while the source file uses version " + Version + ".");
 
-            ValidateOriginalAssetIdentity(dto.FAssetDatas);
-            if (dto.FAssetDatas.Count > _originalIdentity.Count && _hasSourceBaseline)
-                EnsureAppendIsSafe();
+            ValidateOriginalAssetCount(dto.FAssetDatas);
+            if (_hasSourceBaseline && dto.FAssetDatas.Count > _originalIdentity.Count)
+            {
+                ValidateAppendAssets(
+                    dto.FAssetDatas.Skip(_originalIdentity.Count),
+                    dto.FAssetDatas.Take(_originalIdentity.Count));
+            }
             _assets.Clear();
             for (int i = 0; i < dto.FAssetDatas.Count; i++)
                 _assets.Add(NormalizeAsset(dto.FAssetDatas[i]));
-            return Make();
+
+            byte[] rebuilt = Make();
+            ValidateRoundTrip(rebuilt, _assets);
+            return rebuilt;
         }
 
         public static AssetRegistryUE4Legacy FromJson(string json)
@@ -266,11 +273,26 @@ namespace AssetRegistry
             if (files.Length == 0)
                 throw new InvalidDataException("No JSON files were found in: " + folderPath);
 
-            EnsureAppendIsSafe();
+            List<UE427AssetData> importedAssets = new(files.Length);
             for (int i = 0; i < files.Length; i++)
             {
                 UE427AssetData asset = JsonConvert.DeserializeObject<UE427AssetData>(File.ReadAllText(files[i])) ?? throw new InvalidDataException("The JSON file does not contain a valid FAssetData object: " + files[i]);
-                _assets.Add(NormalizeAsset(asset));
+                importedAssets.Add(NormalizeAsset(asset));
+            }
+
+            ValidateAppendAssets(importedAssets, _assets);
+
+            int originalCount = _assets.Count;
+            _assets.AddRange(importedAssets);
+            try
+            {
+                byte[] rebuilt = Make();
+                ValidateRoundTrip(rebuilt, _assets);
+            }
+            catch
+            {
+                _assets.RemoveRange(originalCount, importedAssets.Count);
+                throw;
             }
         }
 
@@ -304,39 +326,128 @@ namespace AssetRegistry
             return dto;
         }
 
-        private void EnsureAppendIsSafe()
+        private void ValidateRoundTrip(byte[] rebuiltData, IList<UE427AssetData> expectedAssets)
         {
-            bool noOpaqueSections = _opaqueData.Length == 0 && _nameTableTrailing.Length == 0;
-            bool emptyDependencyMarker = _opaqueData.Length == 8 &&
-                _opaqueData.All(value => value == 0) && _nameTableTrailing.Length == 0;
-            if (!noOpaqueSections && !emptyDependencyMarker)
+            AssetRegistryUE4Legacy parsed = Read(rebuiltData);
+            if (parsed.AssetCount != expectedAssets.Count)
+                throw new InvalidDataException("The rebuilt Legacy AssetRegistry did not retain the expected number of assets.");
+            if (parsed.Version != Version || parsed.Version < FirstSupportedVersion || parsed.Version > LastSupportedVersion)
+                throw new InvalidDataException("The rebuilt Legacy AssetRegistry has an invalid serialization version.");
+            if (!_opaqueData.SequenceEqual(parsed._opaqueData) || !_nameTableTrailing.SequenceEqual(parsed._nameTableTrailing))
+                throw new InvalidDataException("The original dependency/package data could not be preserved byte-for-byte.");
+            if (parsed._nameTable.Count != _nameTable.Count)
+                throw new InvalidDataException("The rebuilt Legacy AssetRegistry changed the expected name-table size.");
+
+            for (int nameIndex = 0; nameIndex < _nameTable.Count; nameIndex++)
             {
-                throw new InvalidDataException(
-                    "Adding assets is disabled for this UE4 Legacy registry because dependency/package data is present but has not been decoded. " +
-                    "Existing assets can still be exported and their tags can be edited without reindexing this data.");
+                NameEntry expectedName = _nameTable[nameIndex];
+                NameEntry actualName = parsed._nameTable[nameIndex];
+                if (!string.Equals(expectedName.Name, actualName.Name, StringComparison.Ordinal) ||
+                    expectedName.NonCasePreservingHash != actualName.NonCasePreservingHash ||
+                    expectedName.CasePreservingHash != actualName.CasePreservingHash)
+                {
+                    throw new InvalidDataException("The rebuilt Legacy AssetRegistry changed an existing name-table entry.");
+                }
+            }
+
+            for (int i = 0; i < expectedAssets.Count; i++)
+            {
+                UE427AssetData expected = NormalizeAsset(expectedAssets[i]);
+                UE427AssetData actual = parsed._assets[i];
+                if (expected.TaggedAssetBundles != null && expected.TaggedAssetBundles.Count > 0)
+                    throw new InvalidDataException("TaggedAssetBundles cannot be written in AssetRegistry versions 3 to 7.");
+                if (!string.Equals(expected.ObjectPath, actual.ObjectPath, StringComparison.Ordinal) ||
+                    !string.Equals(expected.PackagePath, actual.PackagePath, StringComparison.Ordinal) ||
+                    !string.Equals(expected.AssetClass, actual.AssetClass, StringComparison.Ordinal) ||
+                    !string.Equals(expected.PackageName, actual.PackageName, StringComparison.Ordinal) ||
+                    !string.Equals(expected.AssetName, actual.AssetName, StringComparison.Ordinal) ||
+                    expected.PackageFlags != actual.PackageFlags ||
+                    !(expected.ChunkIDs ?? new List<int>()).SequenceEqual(actual.ChunkIDs ?? new List<int>()) ||
+                    (expected.TagAndValue ?? new List<UE427TagValuePair>()).Count != (actual.TagAndValue ?? new List<UE427TagValuePair>()).Count)
+                {
+                    throw new InvalidDataException("Legacy AssetRegistry validation failed for asset at index " + i + ". The generated file was not accepted.");
+                }
+
+                for (int tagIndex = 0; tagIndex < expected.TagAndValue.Count; tagIndex++)
+                {
+                    UE427TagValuePair expectedTag = expected.TagAndValue[tagIndex];
+                    UE427TagValuePair actualTag = actual.TagAndValue[tagIndex];
+                    if (!string.Equals(expectedTag.Item1, actualTag.Item1, StringComparison.Ordinal) ||
+                        !string.Equals(expectedTag.Item2, actualTag.Item2, StringComparison.Ordinal))
+                    {
+                        throw new InvalidDataException("Legacy AssetRegistry validation failed while checking tags for asset at index " + i + ".");
+                    }
+                }
             }
         }
 
-        private void ValidateOriginalAssetIdentity(IList<UE427AssetData> updatedAssets)
+        private static void ValidateAppendAssets(
+            IEnumerable<UE427AssetData> assetsToAppend,
+            IEnumerable<UE427AssetData> existingAssets)
         {
-            if (_originalIdentity.Count == 0) return;
-            if (updatedAssets.Count < _originalIdentity.Count)
-                throw new InvalidDataException("Deleting assets is not allowed in Legacy format because the preserved dependency section references the original entries.");
-
-            for (int i = 0; i < _originalIdentity.Count; i++)
+            HashSet<string> knownPaths = new(StringComparer.OrdinalIgnoreCase);
+            foreach (UE427AssetData existing in existingAssets ?? Enumerable.Empty<UE427AssetData>())
             {
-                AssetIdentity before = _originalIdentity[i];
-                UE427AssetData after = updatedAssets[i];
-                if (after == null ||
-                    !string.Equals(before.ObjectPath, after.ObjectPath ?? string.Empty, StringComparison.Ordinal) ||
-                    !string.Equals(before.PackagePath, after.PackagePath ?? string.Empty, StringComparison.Ordinal) ||
-                    !string.Equals(before.AssetClass, after.AssetClass ?? string.Empty, StringComparison.Ordinal) ||
-                    !string.Equals(before.PackageName, after.PackageName ?? string.Empty, StringComparison.Ordinal) ||
-                    !string.Equals(before.AssetName, after.AssetName ?? string.Empty, StringComparison.Ordinal))
+                if (existing == null) continue;
+                string existingKey = GetAssetIdentityKey(existing);
+                if (!string.IsNullOrWhiteSpace(existingKey))
+                    knownPaths.Add(existingKey);
+            }
+
+            foreach (UE427AssetData candidateValue in assetsToAppend ?? Enumerable.Empty<UE427AssetData>())
+            {
+                UE427AssetData candidate = NormalizeAsset(candidateValue);
+                if (string.IsNullOrWhiteSpace(candidate.ObjectPath) ||
+                    string.IsNullOrWhiteSpace(candidate.PackagePath) ||
+                    string.IsNullOrWhiteSpace(candidate.AssetClass) ||
+                    string.IsNullOrWhiteSpace(candidate.PackageName) ||
+                    string.IsNullOrWhiteSpace(candidate.AssetName))
                 {
-                    throw new InvalidDataException("Existing asset identity fields cannot be changed with the Legacy reader because the additional dependency/package data is preserved without reindexing. Tags, ChunkIDs, and PackageFlags can be modified.");
+                    throw new InvalidDataException(
+                        "A legacy asset JSON is missing one or more required identity fields (ObjectPath, PackagePath, AssetClass, PackageName, AssetName).");
+                }
+
+                if (candidate.TaggedAssetBundles != null && candidate.TaggedAssetBundles.Count > 0)
+                {
+                    throw new InvalidDataException(
+                        "TaggedAssetBundles cannot be injected into AssetRegistry versions 3 to 7. This field belongs to the newer version 8 format.");
+                }
+
+                if (candidate.TagAndValue.Count > 1_000_000 || candidate.ChunkIDs.Count > 1_000_000)
+                    throw new InvalidDataException("The asset JSON contains an array that exceeds the supported legacy limit.");
+
+                for (int tagIndex = 0; tagIndex < candidate.TagAndValue.Count; tagIndex++)
+                {
+                    TagValuePair tag = candidate.TagAndValue[tagIndex];
+                    if (tag == null || string.IsNullOrWhiteSpace(tag.Item1))
+                        throw new InvalidDataException("An asset JSON contains a tag with an empty name.");
+                }
+
+                string key = GetAssetIdentityKey(candidate);
+                if (!knownPaths.Add(key))
+                {
+                    throw new InvalidDataException(
+                        "The asset '" + candidate.ObjectPath + "' already exists in the source registry or appears more than once in the Inject folder. " +
+                        "Legacy injection only appends new assets; it does not replace existing entries.");
                 }
             }
+        }
+
+        private static string GetAssetIdentityKey(UE427AssetData asset)
+        {
+            if (asset == null) return string.Empty;
+            if (!string.IsNullOrWhiteSpace(asset.ObjectPath))
+                return asset.ObjectPath.Trim();
+            return (asset.PackageName ?? string.Empty) + "." + (asset.AssetName ?? string.Empty);
+        }
+
+        private void ValidateOriginalAssetCount(IList<UE427AssetData> updatedAssets)
+        {
+            if (_originalIdentity.Count == 0) return;
+            if (updatedAssets == null)
+                throw new InvalidDataException("The AssetRegistry asset list is missing.");
+            if (updatedAssets.Count < _originalIdentity.Count)
+                throw new InvalidDataException("Deleting original assets is not supported in Legacy format because the preserved dependency and package sections may still reference them.");
         }
 
         private static AssetIdentity CreateIdentity(UE427AssetData asset)

@@ -70,7 +70,10 @@ internal static class NewtonsoftJsonBootstrapper
         }
     }
 
-    private static void RegisterAssemblyResolver() => AppDomain.CurrentDomain.AssemblyResolve += ResolveNewtonsoftJson;
+    private static void RegisterAssemblyResolver()
+    {
+        AppDomain.CurrentDomain.AssemblyResolve += ResolveNewtonsoftJson;
+    }
 
     private static Assembly ResolveNewtonsoftJson(object sender, ResolveEventArgs args)
     {
@@ -102,7 +105,8 @@ internal static class NewtonsoftJsonBootstrapper
         if (tag.StartsWith("v", StringComparison.OrdinalIgnoreCase))
             tag = tag.Substring(1);
 
-        if (!Version.TryParse(tag, out Version version) || version.Major < 1 || version.Minor < 0 || version.Build < 0)
+        Version version;
+        if (!Version.TryParse(tag, out version) || version.Major < 1 || version.Minor < 0 || version.Build < 0)
             throw new InvalidDataException("The latest GitHub release tag is not a valid stable version: " + tag);
 
         return new Version(version.Major, version.Minor, version.Build);
@@ -129,7 +133,9 @@ internal static class NewtonsoftJsonBootstrapper
         try
         {
             FileVersionInfo information = FileVersionInfo.GetVersionInfo(dllPath);
-            Version version = ParseVersion(information.ProductVersion) ?? ParseVersion(information.FileVersion);
+            Version version = ParseVersion(information.ProductVersion);
+            if (version == null)
+                version = ParseVersion(information.FileVersion);
             if (version != null)
                 return version;
 
@@ -154,9 +160,12 @@ internal static class NewtonsoftJsonBootstrapper
         if (!match.Success)
             return null;
 
-        if (!int.TryParse(match.Groups[1].Value, out int major) ||
-            !int.TryParse(match.Groups[2].Value, out int minor) ||
-            !int.TryParse(match.Groups[3].Value, out int build))
+        int major;
+        int minor;
+        int build;
+        if (!int.TryParse(match.Groups[1].Value, out major) ||
+            !int.TryParse(match.Groups[2].Value, out minor) ||
+            !int.TryParse(match.Groups[3].Value, out build))
             return null;
 
         return new Version(major, minor, build);
@@ -205,16 +214,19 @@ internal static class NewtonsoftJsonBootstrapper
         TryDeleteFile(stagedDllPath);
 
         using (FileStream packageStream = File.OpenRead(packagePath))
-        using (ZipArchive archive = new(packageStream, ZipArchiveMode.Read, false))
+        using (ZipArchive archive = new ZipArchive(packageStream, ZipArchiveMode.Read, false))
         {
-            ZipArchiveEntry nuspecEntry = archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)) ?? throw new InvalidDataException("The downloaded NuGet package does not contain its package specification.");
+            ZipArchiveEntry nuspecEntry = archive.Entries.FirstOrDefault(entry => entry.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase));
+            if (nuspecEntry == null)
+                throw new InvalidDataException("The downloaded NuGet package does not contain its package specification.");
+
             Version packageVersion;
             using (Stream nuspecStream = nuspecEntry.Open())
             {
                 XDocument nuspec = XDocument.Load(nuspecStream);
                 XElement metadata = nuspec.Descendants().FirstOrDefault(element => element.Name.LocalName == "metadata");
-                XElement idElement = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "id");
-                XElement versionElement = metadata?.Elements().FirstOrDefault(element => element.Name.LocalName == "version");
+                XElement idElement = metadata == null ? null : metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "id");
+                XElement versionElement = metadata == null ? null : metadata.Elements().FirstOrDefault(element => element.Name.LocalName == "version");
 
                 if (idElement == null || !string.Equals(idElement.Value.Trim(), "Newtonsoft.Json", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The downloaded NuGet package is not Newtonsoft.Json.");
@@ -226,10 +238,15 @@ internal static class NewtonsoftJsonBootstrapper
             if (ComparePackageVersions(packageVersion, requestedVersion) != 0)
                 throw new InvalidDataException("The downloaded NuGet package version does not match the GitHub release version.");
 
-            ZipArchiveEntry assemblyEntry = archive.GetEntry("lib/net45/Newtonsoft.Json.dll") ?? throw new InvalidDataException("The NuGet package does not contain the .NET Framework 4.5 assembly.");
-            using Stream source = assemblyEntry.Open();
-            using FileStream destination = new(stagedDllPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            source.CopyTo(destination);
+            ZipArchiveEntry assemblyEntry = archive.GetEntry("lib/net45/Newtonsoft.Json.dll");
+            if (assemblyEntry == null)
+                throw new InvalidDataException("The NuGet package does not contain the .NET Framework 4.5 assembly.");
+
+            using (Stream source = assemblyEntry.Open())
+            using (FileStream destination = new FileStream(stagedDllPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                source.CopyTo(destination);
+            }
         }
 
         AssemblyName assemblyName = AssemblyName.GetAssemblyName(stagedDllPath);
@@ -239,7 +256,7 @@ internal static class NewtonsoftJsonBootstrapper
             throw new InvalidDataException("The extracted file is not a valid Newtonsoft.Json assembly.");
         }
 
-        FileInfo stagedFile = new(stagedDllPath);
+        FileInfo stagedFile = new FileInfo(stagedDllPath);
         if (!stagedFile.Exists || stagedFile.Length < 100000)
         {
             TryDeleteFile(stagedDllPath);
@@ -287,14 +304,18 @@ internal static class NewtonsoftJsonBootstrapper
     private static string DownloadText(string url, int timeoutMilliseconds, long maximumBytes, bool useGitHubHeaders)
     {
         HttpWebRequest request = CreateRequest(url, timeoutMilliseconds, useGitHubHeaders);
-        using HttpWebResponse response = (HttpWebResponse)request.GetResponse();
-        if (response.ContentLength > maximumBytes)
-            throw new InvalidDataException("The server response is larger than expected.");
+        using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+        {
+            if (response.ContentLength > maximumBytes)
+                throw new InvalidDataException("The server response is larger than expected.");
 
-        using Stream input = response.GetResponseStream();
-        using MemoryStream output = new();
-        CopyWithLimit(input, output, maximumBytes);
-        return Encoding.UTF8.GetString(output.ToArray());
+            using (Stream input = response.GetResponseStream())
+            using (MemoryStream output = new MemoryStream())
+            {
+                CopyWithLimit(input, output, maximumBytes);
+                return Encoding.UTF8.GetString(output.ToArray());
+            }
+        }
     }
 
     private static void DownloadFile(string url, string destinationPath, int timeoutMilliseconds, long maximumBytes)
@@ -305,12 +326,14 @@ internal static class NewtonsoftJsonBootstrapper
             if (response.ContentLength > maximumBytes)
                 throw new InvalidDataException("The NuGet package is larger than expected.");
 
-            using Stream input = response.GetResponseStream();
-            using FileStream output = new(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            CopyWithLimit(input, output, maximumBytes);
+            using (Stream input = response.GetResponseStream())
+            using (FileStream output = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                CopyWithLimit(input, output, maximumBytes);
+            }
         }
 
-        FileInfo downloadedFile = new(destinationPath);
+        FileInfo downloadedFile = new FileInfo(destinationPath);
         if (!downloadedFile.Exists || downloadedFile.Length == 0)
             throw new InvalidDataException("The NuGet package download is empty.");
     }

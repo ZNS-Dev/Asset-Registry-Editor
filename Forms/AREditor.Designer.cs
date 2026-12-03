@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -44,6 +44,7 @@ private void InitializeComponent()
             this.CBprofiles = new System.Windows.Forms.ComboBox();
             this.BTNopeninjectfolder = new System.Windows.Forms.Button();
             this.BTNinjectprofile = new System.Windows.Forms.Button();
+            this.BTNdeleteprofile = new System.Windows.Forms.Button();
             this.BTNsavefiletojson = new System.Windows.Forms.Button();
             this.BTNsavefiletobin = new System.Windows.Forms.Button();
             this.BTNselectarpath3 = new System.Windows.Forms.Button();
@@ -63,6 +64,7 @@ private void InitializeComponent()
             this.RTBassetregistryparsedread.Size = new System.Drawing.Size(495, 441);
             this.RTBassetregistryparsedread.TabIndex = 1;
             this.RTBassetregistryparsedread.Text = "";
+            this.RTBassetregistryparsedread.TextChanged += new System.EventHandler(this.RTBassetregistryparsedread_TextChanged);
             // 
             // LBLassets
             // 
@@ -167,7 +169,7 @@ private void InitializeComponent()
             this.TBsearch.Font = new System.Drawing.Font("Microsoft Tai Le", 9.75F, System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point, ((byte)(0)));
             this.TBsearch.ForeColor = System.Drawing.Color.White;
             this.TBsearch.Location = new System.Drawing.Point(370, 115);
-            this.TBsearch.MaxLength = 64;
+            this.TBsearch.MaxLength = 32000;
             this.TBsearch.Name = "TBsearch";
             this.TBsearch.Size = new System.Drawing.Size(402, 24);
             this.TBsearch.TabIndex = 0;
@@ -223,9 +225,9 @@ private void InitializeComponent()
             this.BTNcreateprofile.Cursor = System.Windows.Forms.Cursors.Hand;
             this.BTNcreateprofile.FlatStyle = System.Windows.Forms.FlatStyle.System;
             this.BTNcreateprofile.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Bold);
-            this.BTNcreateprofile.Location = new System.Drawing.Point(277, 34);
+            this.BTNcreateprofile.Location = new System.Drawing.Point(277, 44);
             this.BTNcreateprofile.Name = "BTNcreateprofile";
-            this.BTNcreateprofile.Size = new System.Drawing.Size(161, 23);
+            this.BTNcreateprofile.Size = new System.Drawing.Size(145, 23);
             this.BTNcreateprofile.TabIndex = 3;
             this.BTNcreateprofile.Text = "Create Profile";
             this.BTNcreateprofile.UseVisualStyleBackColor = false;
@@ -254,9 +256,9 @@ private void InitializeComponent()
             this.BTNopeninjectfolder.Enabled = false;
             this.BTNopeninjectfolder.FlatStyle = System.Windows.Forms.FlatStyle.System;
             this.BTNopeninjectfolder.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Bold);
-            this.BTNopeninjectfolder.Location = new System.Drawing.Point(277, 60);
+            this.BTNopeninjectfolder.Location = new System.Drawing.Point(428, 73);
             this.BTNopeninjectfolder.Name = "BTNopeninjectfolder";
-            this.BTNopeninjectfolder.Size = new System.Drawing.Size(161, 24);
+            this.BTNopeninjectfolder.Size = new System.Drawing.Size(145, 23);
             this.BTNopeninjectfolder.TabIndex = 5;
             this.BTNopeninjectfolder.Text = "Open Inject Folder";
             this.BTNopeninjectfolder.UseVisualStyleBackColor = false;
@@ -269,13 +271,28 @@ private void InitializeComponent()
             this.BTNinjectprofile.Enabled = false;
             this.BTNinjectprofile.FlatStyle = System.Windows.Forms.FlatStyle.System;
             this.BTNinjectprofile.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Bold);
-            this.BTNinjectprofile.Location = new System.Drawing.Point(277, 88);
+            this.BTNinjectprofile.Location = new System.Drawing.Point(277, 73);
             this.BTNinjectprofile.Name = "BTNinjectprofile";
-            this.BTNinjectprofile.Size = new System.Drawing.Size(161, 23);
+            this.BTNinjectprofile.Size = new System.Drawing.Size(145, 23);
             this.BTNinjectprofile.TabIndex = 6;
             this.BTNinjectprofile.Text = "Inject";
             this.BTNinjectprofile.UseVisualStyleBackColor = false;
             this.BTNinjectprofile.Click += new System.EventHandler(this.BTNinjectprofile_Click);
+            // 
+            // BTNdeleteprofile
+            // 
+            this.BTNdeleteprofile.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(20)))), ((int)(((byte)(20)))), ((int)(((byte)(20)))));
+            this.BTNdeleteprofile.Cursor = System.Windows.Forms.Cursors.Hand;
+            this.BTNdeleteprofile.Enabled = false;
+            this.BTNdeleteprofile.FlatStyle = System.Windows.Forms.FlatStyle.System;
+            this.BTNdeleteprofile.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Bold);
+            this.BTNdeleteprofile.Location = new System.Drawing.Point(428, 44);
+            this.BTNdeleteprofile.Name = "BTNdeleteprofile";
+            this.BTNdeleteprofile.Size = new System.Drawing.Size(145, 23);
+            this.BTNdeleteprofile.TabIndex = 7;
+            this.BTNdeleteprofile.Text = "Delete Profile";
+            this.BTNdeleteprofile.UseVisualStyleBackColor = false;
+            this.BTNdeleteprofile.Click += new System.EventHandler(this.BTNdeleteprofile_Click);
             // 
             // BTNsavefiletojson
             // 
@@ -295,11 +312,12 @@ private void InitializeComponent()
             // 
             this.BTNsavefiletobin.BackColor = System.Drawing.Color.FromArgb(((int)(((byte)(20)))), ((int)(((byte)(20)))), ((int)(((byte)(20)))));
             this.BTNsavefiletobin.Cursor = System.Windows.Forms.Cursors.Hand;
+            this.BTNsavefiletobin.Enabled = false;
             this.BTNsavefiletobin.FlatStyle = System.Windows.Forms.FlatStyle.System;
             this.BTNsavefiletobin.Font = new System.Drawing.Font("Microsoft YaHei UI", 9F, System.Drawing.FontStyle.Bold);
             this.BTNsavefiletobin.Location = new System.Drawing.Point(528, 592);
             this.BTNsavefiletobin.Name = "BTNsavefiletobin";
-            this.BTNsavefiletobin.Size = new System.Drawing.Size(244, 23);
+            this.BTNsavefiletobin.Size = new System.Drawing.Size(246, 23);
             this.BTNsavefiletobin.TabIndex = 6;
             this.BTNsavefiletobin.Text = "Save as BIN";
             this.BTNsavefiletobin.UseVisualStyleBackColor = false;
@@ -346,7 +364,7 @@ private void InitializeComponent()
             this.label1.Name = "label1";
             this.label1.Size = new System.Drawing.Size(31, 13);
             this.label1.TabIndex = 9;
-            this.label1.Text = "1.1.1";
+            this.label1.Text = "1.2.0";
             // 
             // AREditor
             // 
@@ -365,6 +383,7 @@ private void InitializeComponent()
             this.Controls.Add(this.LBLassets);
             this.Controls.Add(this.BTNsearch);
             this.Controls.Add(this.BTNinjectprofile);
+            this.Controls.Add(this.BTNdeleteprofile);
             this.Controls.Add(this.RTBassetregistryparsedread);
             this.Controls.Add(this.LBLdumper);
             this.Controls.Add(this.BTNopeninjectfolder);
@@ -377,10 +396,14 @@ private void InitializeComponent()
             this.Controls.Add(this.TBprofilename);
             this.Controls.Add(this.BTNselectarpath3);
             this.Controls.Add(this.LBLprofilename);
+            this.DoubleBuffered = true;
             this.ForeColor = System.Drawing.Color.White;
+            this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.Fixed3D;
             this.Icon = ((System.Drawing.Icon)(resources.GetObject("$this.Icon")));
+            this.MaximizeBox = false;
             this.MinimumSize = new System.Drawing.Size(782, 679);
             this.Name = "AREditor";
+            this.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
             this.Text = "Asset Registry Editor";
             this.Load += new System.EventHandler(this.AREditor_Load);
             this.ResumeLayout(false);
@@ -388,6 +411,7 @@ private void InitializeComponent()
 
 	}
     private Button BTNinjectprofile;
+    private Button BTNdeleteprofile;
     private Button BTNopeninjectfolder;
     private ComboBox CBprofiles;
     private Button BTNcreateprofile;

@@ -1,4 +1,4 @@
-using AssetRegistry;
+﻿using AssetRegistry;
 using Microsoft.Win32;
 using System;
 using System.IO;
@@ -120,7 +120,7 @@ internal class Fonctions
         }
     }
 
-    public static void SaveAssetRegistryBin(string FileNameOut, string JsonToBin)
+    public static bool SaveAssetRegistryBin(string FileNameOut, string JsonToBin)
     {
         try
         {
@@ -139,10 +139,12 @@ internal class Fonctions
             string outputPath = Path.ChangeExtension(outputBase, ".bin_NewFile");
             File.WriteAllBytes(outputPath, bytes);
             ShowCompletionMessage("Rebuild completed!\r\n\r\nFile created at:\r\n" + outputPath);
+            return true;
         }
         catch (Exception ex)
         {
             ShowOperationError("Rebuild AssetRegistry", ex);
+            return false;
         }
     }
 

@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.IO;
@@ -31,6 +31,11 @@ namespace AssetRegistry
         }
 
         public AssetRegistryBackend Backend { get; private set; }
+        public int Version
+        {
+            get { return Backend == AssetRegistryBackend.UE427 ? _ue427.Version : _legacy.Version; }
+        }
+        public int InjectedAssetCount { get; private set; }
 
         public int AssetCount
         {
@@ -86,9 +91,11 @@ namespace AssetRegistry
 
         public void InjectJsonFolder(string folderPath)
         {
+            int previousAssetCount = AssetCount;
             if (Backend == AssetRegistryBackend.UE4Legacy)
             {
                 _legacy.InjectJsonFolder(folderPath);
+                InjectedAssetCount = AssetCount - previousAssetCount;
                 return;
             }
 
@@ -107,6 +114,8 @@ namespace AssetRegistry
                 UE427AssetData asset = JsonConvert.DeserializeObject<UE427AssetData>(File.ReadAllText(files[i])) ?? throw new InvalidDataException("The JSON file does not contain a valid UE4.27 FAssetData object: " + files[i]);
                 _ue427.FAssetDatas.Add(asset);
             }
+
+            InjectedAssetCount = AssetCount - previousAssetCount;
         }
 
         public void ExportJsonFolder(string folderPath)

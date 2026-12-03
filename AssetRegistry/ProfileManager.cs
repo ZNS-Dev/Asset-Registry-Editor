@@ -1,4 +1,4 @@
-using Newtonsoft.Json;
+﻿using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -10,6 +10,7 @@ namespace AssetRegistry
     {
         public string Name { get; set; }
         public string OriginalAssetRegistryPath { get; set; }
+        public string CustomAssetRegistryOutputPath { get; set; }
         public DateTime CreatedUtc { get; set; }
 
         [JsonIgnore]
@@ -30,7 +31,13 @@ namespace AssetRegistry
         [JsonIgnore]
         public string CustomAssetRegistryPath
         {
-            get { return Path.Combine(DirectoryPath ?? string.Empty, "AssetRegistry_Custom.bin"); }
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(CustomAssetRegistryOutputPath))
+                    return Path.GetFullPath(CustomAssetRegistryOutputPath);
+
+                return Path.Combine(DirectoryPath ?? string.Empty, "AssetRegistry_Custom.bin");
+            }
         }
 
         public override string ToString()
@@ -42,7 +49,10 @@ namespace AssetRegistry
     internal sealed class ProfileInjectionResult
     {
         public int JsonFileCount { get; set; }
+        public int InjectedAssetCount { get; set; }
         public int AssetCount { get; set; }
+        public int RegistryVersion { get; set; }
+        public bool IsLegacy { get; set; }
         public string OutputPath { get; set; }
     }
 
@@ -51,7 +61,7 @@ namespace AssetRegistry
         private const string ProfileMetadataFileName = "profile.json";
         private const string SourceAssetRegistryFileName = "AssetRegistry.bin";
         private const string InjectDirectoryName = "Inject";
-        private const string CustomAssetRegistryFileName = "AssetRegistry_Custom.bin";
+        internal const string CustomAssetRegistryFileName = "AssetRegistry_Custom.bin";
         private const string LastUsedProfileFileName = "last-profile.txt";
 
         private static string LastUsedProfilePath
@@ -115,13 +125,20 @@ namespace AssetRegistry
             }
         }
 
-        public static ProfileInfo CreateProfile(string profileName, string originalAssetRegistryPath)
+        public static ProfileInfo CreateProfile(string profileName, string originalAssetRegistryPath, string customAssetRegistryOutputPath)
         {
             string safeName = ValidateProfileName(profileName);
             if (string.IsNullOrWhiteSpace(originalAssetRegistryPath) || !File.Exists(originalAssetRegistryPath))
                 throw new FileNotFoundException("The original game AssetRegistry file could not be found.", originalAssetRegistryPath);
+            if (string.IsNullOrWhiteSpace(customAssetRegistryOutputPath))
+                throw new ArgumentException("Choose a location for AssetRegistry_Custom.bin.", nameof(customAssetRegistryOutputPath));
 
-            byte[] originalBytes = File.ReadAllBytes(originalAssetRegistryPath);
+            string originalFullPath = Path.GetFullPath(originalAssetRegistryPath);
+            string customFullPath = Path.GetFullPath(Path.ChangeExtension(customAssetRegistryOutputPath, ".bin"));
+            if (string.Equals(originalFullPath, customFullPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The custom AssetRegistry output cannot overwrite the game's original AssetRegistry.bin.");
+
+            byte[] originalBytes = File.ReadAllBytes(originalFullPath);
             AssetRegistryDocument.Read(originalBytes);
 
             Directory.CreateDirectory(DataDirectory);
@@ -144,7 +161,8 @@ namespace AssetRegistry
                 ProfileInfo profile = new()
                 {
                     Name = safeName,
-                    OriginalAssetRegistryPath = Path.GetFullPath(originalAssetRegistryPath),
+                    OriginalAssetRegistryPath = originalFullPath,
+                    CustomAssetRegistryOutputPath = customFullPath,
                     CreatedUtc = DateTime.UtcNow,
                     DirectoryPath = profileDirectory
                 };
@@ -154,6 +172,7 @@ namespace AssetRegistry
                 {
                     profile.Name,
                     profile.OriginalAssetRegistryPath,
+                    profile.CustomAssetRegistryOutputPath,
                     profile.CreatedUtc
                 }, Formatting.Indented);
                 File.WriteAllText(metadataPath, metadataJson, new System.Text.UTF8Encoding(false));
@@ -207,6 +226,39 @@ namespace AssetRegistry
             return profiles;
         }
 
+        public static void DeleteProfile(ProfileInfo profile)
+        {
+            if (profile == null)
+                throw new ArgumentNullException(nameof(profile));
+            if (string.IsNullOrWhiteSpace(profile.DirectoryPath))
+                throw new InvalidOperationException("The selected profile has no valid folder path.");
+
+            string dataDirectory = Path.GetFullPath(DataDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string profileDirectory = Path.GetFullPath(profile.DirectoryPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string parentDirectory = Path.GetDirectoryName(profileDirectory);
+
+            if (!string.Equals(parentDirectory, dataDirectory, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("For safety, only profile folders directly inside the application's Data folder can be deleted.");
+            if (!Directory.Exists(profileDirectory))
+                throw new DirectoryNotFoundException("The selected profile folder could not be found.");
+            if (!File.Exists(Path.Combine(profileDirectory, ProfileMetadataFileName)))
+                throw new InvalidDataException("The selected folder does not contain valid profile metadata.");
+
+            Directory.Delete(profileDirectory, true);
+
+            try
+            {
+                if (string.Equals(LoadLastUsedProfileName(), profile.Name, StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(LastUsedProfilePath))
+                {
+                    File.Delete(LastUsedProfilePath);
+                }
+            }
+            catch
+            {
+            }
+        }
+
         public static ProfileInjectionResult InjectAll(ProfileInfo profile)
         {
             if (profile == null)
@@ -225,10 +277,33 @@ namespace AssetRegistry
 
             // Always start from the copied original registry so repeated injections do not append duplicates.
             AssetRegistryDocument document = AssetRegistryDocument.Read(File.ReadAllBytes(profile.AssetRegistryPath));
+            int sourceAssetCount = document.AssetCount;
             document.InjectJsonFolder(profile.InjectDirectory);
             byte[] outputBytes = document.Make();
 
-            string outputPath = profile.CustomAssetRegistryPath;
+            AssetRegistryDocument verification = AssetRegistryDocument.Read(outputBytes);
+            if (verification.Version != document.Version ||
+                verification.Backend != document.Backend ||
+                verification.AssetCount != document.AssetCount ||
+                verification.AssetCount != sourceAssetCount + document.InjectedAssetCount)
+            {
+                throw new InvalidDataException(
+                    "The generated AssetRegistry failed its validation pass. The output was not written. " +
+                    "Please check the JSON files and source registry format.");
+            }
+
+            string outputPath = Path.GetFullPath(profile.CustomAssetRegistryPath);
+            if (string.Equals(outputPath, Path.GetFullPath(profile.AssetRegistryPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The custom AssetRegistry output cannot overwrite the profile's source AssetRegistry.bin.");
+            if (!string.IsNullOrWhiteSpace(profile.OriginalAssetRegistryPath) &&
+                string.Equals(outputPath, Path.GetFullPath(profile.OriginalAssetRegistryPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The custom AssetRegistry output cannot overwrite the game's original AssetRegistry.bin.");
+
+            string outputDirectory = Path.GetDirectoryName(outputPath);
+            if (string.IsNullOrWhiteSpace(outputDirectory))
+                throw new InvalidDataException("The custom AssetRegistry output path is invalid.");
+            Directory.CreateDirectory(outputDirectory);
+
             string temporaryPath = outputPath + ".tmp";
             try
             {
@@ -256,7 +331,10 @@ namespace AssetRegistry
             return new ProfileInjectionResult
             {
                 JsonFileCount = jsonFiles.Length,
+                InjectedAssetCount = document.InjectedAssetCount,
                 AssetCount = document.AssetCount,
+                RegistryVersion = document.Version,
+                IsLegacy = document.Backend == AssetRegistryBackend.UE4Legacy,
                 OutputPath = outputPath
             };
         }
